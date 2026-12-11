@@ -1,5 +1,5 @@
 diff --git a/scripts/generate-bootstraps.sh b/scripts/generate-bootstraps.sh
-index 825f2a886e..0e4ca238a1 100755
+index 825f2a886e..6f4ed928ca 100755
 --- a/scripts/generate-bootstraps.sh
 +++ b/scripts/generate-bootstraps.sh
 @@ -280,6 +280,7 @@ add_termux_bootstrap_second_stage_files() {
@@ -10,7 +10,7 @@ index 825f2a886e..0e4ca238a1 100755
  	(cd "${BOOTSTRAP_ROOTFS}/${TERMUX_PREFIX}"
  		# Do not store symlinks in bootstrap archive.
  		# Instead, put all information to SYMLINKS.txt
-@@ -288,13 +289,72 @@ create_bootstrap_archive() {
+@@ -288,13 +289,78 @@ create_bootstrap_archive() {
  			rm -f "$link"
  		done < <(find . -type l -print0)
  
@@ -36,14 +36,20 @@ index 825f2a886e..0e4ca238a1 100755
 +		ctsym="$(realpath "$ctsym")"
 +		local temp
 +		temp=$(mktemp -d)
-+		(cd "$temp"
-+			unzip -qq "$ctsym"
-+			rm "$ctsym"
-+			zip -qr0 "ct.sym" ./*
-+			brotli -Zo "$ctsym" ct.sym
-+			ls -hal "$ctsym"
-+			rm ct.sym
-+		) && rm -rf "$temp" && echo "[*] JDK $jdk - ct.sym repacked"
++		# Replace ct.sym only once every step has succeeded, so a failed
++		# repack stops the build instead of shipping a JDK without ct.sym.
++		if ! (cd "$temp" &&
++			unzip -qq "$ctsym" &&
++			zip -qr0 ct.sym ./* &&
++			brotli -Zo ct.sym.br ct.sym &&
++			mv -f ct.sym.br "$ctsym"); then
++			echo "[!] JDK $jdk - failed to repack ct.sym"
++			rm -rf "$temp"
++			return 1
++		fi
++		ls -hal "$ctsym"
++		rm -rf "$temp"
++		echo "[*] JDK $jdk - ct.sym repacked"
 +
 +		# Strip all binary files
 +		echo "[*] Stripping binaries"
@@ -85,7 +91,7 @@ index 825f2a886e..0e4ca238a1 100755
  show_usage() {
  	echo
  	echo "Usage: generate-bootstraps.sh [options]"
-@@ -452,9 +512,7 @@ for package_arch in "${TERMUX_ARCHITECTURES[@]}"; do
+@@ -452,9 +518,7 @@ for package_arch in "${TERMUX_ARCHITECTURES[@]}"; do
  	# Core utilities.
  	pull_package bash # Used by `termux-bootstrap-second-stage.sh`
  	pull_package bzip2

@@ -110,6 +110,11 @@ declare -a PATCHES=(
   # "not found" page. Fetch the identical release tarball from SourceForge;
   # the pinned SHA-256 is unchanged.
   "dos2unix-use-sourceforge-mirror.patch"
+
+  # Upstream moved these releases after termux-packages pinned them (old Apache
+  # releases go to archive.apache.org; nano's dist/latest and giflib's SF folder
+  # moved on). Same files - pinned SHA-256s unchanged.
+  "moved-source-urls.patch"
 )
 
 # Script configuration
@@ -149,6 +154,21 @@ update_package_name() {
     xargs -0 -r sed -i "s/${TERMUX_PACKAGE_NAME//./\\.}/${COTG_PACKAGE_NAME}/g"
 }
 
+# Prints what setup_termux_packages applies to termux-packages. It is stored in
+# .scribe-patched, so a tree patched for another package name, repository,
+# key or set of patches is caught instead of silently reused.
+patch_stamp() {
+  echo "package=${COTG_PACKAGE_NAME}"
+  echo "repo=${COTG_REPO}"
+  echo "key=$(basename "$COTG_GPG_KEY") $(sha256sum <"$COTG_GPG_KEY" | cut -d' ' -f1)"
+  local patch src
+  for patch in "${PATCHES[@]}"; do
+    src="$script_dir/patches/$patch"
+    [[ -f "$src.in" ]] && src="$src.in"
+    echo "patch=${patch} $(sha256sum <"$src" | cut -d' ' -f1)"
+  done
+}
+
 setup_termux_packages() {
   pushd "$TERMUX_PACKAGES_DIR" || scribe_error_exit "Unable to pushd into termux-packages"
 
@@ -186,7 +206,7 @@ setup_termux_packages() {
     xargs -L1 sed -i "s|https://packages-cf.termux.dev/apt/termux-main|${COTG_REPO}|g"
 
   # Marked patched
-  touch .scribe-patched
+  patch_stamp >.scribe-patched
 
   popd || scribe_error_exit "Unable to popd from termux-packages"
 }
@@ -343,9 +363,14 @@ scribe_check_command "patch"
 scribe_check_command "tee"
 scribe_check_command "time"
 scribe_check_command "jq"
+scribe_check_command "diff"
+scribe_check_command "sha256sum"
 
 if ! [[ -f "$TERMUX_PACKAGES_DIR/.scribe-patched" ]]; then
   setup_termux_packages
+elif ! diff -u --label "termux-packages/.scribe-patched" --label "current configuration" \
+  "$TERMUX_PACKAGES_DIR/.scribe-patched" <(patch_stamp); then
+  scribe_error_exit "termux-packages was patched for a different configuration (see the diff above). Reset it with 'git -C termux-packages reset --hard && git -C termux-packages clean -ffdx', then run this again."
 fi
 
 sync_own_packages
