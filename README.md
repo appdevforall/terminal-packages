@@ -116,7 +116,13 @@ Check `publish` to add the built packages to the apt repository on Cloudflare R2
 
 The **Copy prod packages to stage** workflow (`.github/workflows/copy-prod-to-stage.yml`) makes the stage bucket an exact copy of prod.
 
-Both need the repository variables `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_KEY_ID`, and the secrets `CLOUDFLARE_SECRET_ACCESS_KEY` (an R2 key that can read and write both buckets), `TERMUX_PACKAGE_PRIVATE_GPG_KEY` and, if the key has one, `TERMUX_PACKAGE_GPG_PASSPHRASE`.
+### Archive the old-id repo
+
+`archive-termux-main.sh` freezes the old `com.itsaky.androidide` repo, `apt/termux-main`, into the R2 bucket `archive`, at `https://archive.appdevforall.org/terminal-packages/apt/termux-main/`. It downloads the repo over HTTPS and checks the signatures and every SHA256 against the index. It writes only under `terminal-packages/apt/termux-main/`, and checks every object's key, size and MD5 after the upload. If any archived object differs from the source, it refuses to run. Running it again resumes an interrupted copy, or checks a finished one. It needs `R2_ACCOUNT_ID`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for a key that can write to `archive`.
+
+The archive is a working, signed apt repository. An old install can use it with this `sources.list` line: `deb https://archive.appdevforall.org/terminal-packages/apt/termux-main stable main`. The archive holds only the packages in the index. Superseded `.deb` files left in the prod bucket are not copied.
+
+Both workflows need the repository variables `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_KEY_ID`, and the secrets `CLOUDFLARE_SECRET_ACCESS_KEY` (an R2 key that can read and write both buckets), `TERMUX_PACKAGE_PRIVATE_GPG_KEY` and, if the key has one, `TERMUX_PACKAGE_GPG_PASSPHRASE`.
 
 # License
 
