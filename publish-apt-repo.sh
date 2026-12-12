@@ -41,6 +41,8 @@ else
 
     for arch in aarch64 arm all; do
         packages="dists/stable/main/binary-$arch/Packages"
+        # A repository first published for one architecture has no index for the others.
+        grep -q " main/binary-$arch/Packages$" "$current/dists/stable/Release" || continue
         s3 cp "$remote/$packages" "$current/$packages" >/dev/null
         awk '/^Filename: /{f=$2} /^SHA256: /{s=$2} /^$/{if (f && s) print s "  " f; f = s = ""} END{if (f && s) print s "  " f}' \
             "$current/$packages" >> "$listed"
