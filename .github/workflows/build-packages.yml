@@ -66,12 +66,30 @@ jobs:
           key: gnu-sources-${{ github.run_id }}
           restore-keys: gnu-sources-
 
+      # Maven dependencies that Gradle downloads (termux-am), restored the same way.
+      - name: Restore Gradle dependency cache
+        id: gradle-cache-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: gradle-home/caches/modules-2
+          key: gradle-modules-${{ github.run_id }}
+          restore-keys: gradle-modules-
+
       - name: Build
         run: |
-          mkdir -p "output/$ARCH" gnu-sources
+          mkdir -p "output/$ARCH" gnu-sources gradle-home
+          # Gradle tries a dependency 3 times on a 429 or 5xx, waiting 1 and 2
+          # seconds, then stops using the repository. These internal Gradle
+          # properties (read by ErrorHandlingModuleComponentRepository) make it
+          # 8 tries, waiting 5 seconds and doubling: about 10 minutes in all.
+          printf '%s\n' \
+            systemProp.org.gradle.internal.repository.max.tentatives=8 \
+            systemProp.org.gradle.internal.repository.initial.backoff=5000 \
+            > gradle-home/gradle.properties
           docker run --rm \
             -e PACKAGES -e ARCH -e SKIP_DEPENDENCIES \
             -e COTG_GNU_SOURCE_CACHE=/home/builder/terminal-packages/gnu-sources \
+            -e GRADLE_USER_HOME=/home/builder/terminal-packages/gradle-home \
             -v "$PWD":/home/builder/terminal-packages \
             -v "$PWD/termuxrc.sh":/home/builder/.termuxrc:ro \
             -w /home/builder/terminal-packages \
@@ -107,6 +125,24 @@ jobs:
         with:
           path: gnu-sources
           key: ${{ steps.gnu-cache.outputs.key }}
+
+      # Named after the set of downloaded files, like the GNU source cache.
+      - name: Name the Gradle dependency cache
+        id: gradle-cache
+        if: always()
+        run: |
+          dir=gradle-home/caches/modules-2/files-2.1
+          mkdir -p "$dir"
+          echo "files=$(find "$dir" -type f | wc -l)" >> "$GITHUB_OUTPUT"
+          echo "key=gradle-modules-$(find "$dir" -type f -printf '%P\n' | LC_ALL=C sort | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          du -sh gradle-home/caches/modules-2
+
+      - name: Save Gradle dependency cache
+        if: always() && steps.gradle-cache.outputs.files != '0' && steps.gradle-cache.outputs.key != steps.gradle-cache-restore.outputs.cache-matched-key
+        uses: actions/cache/save@v6
+        with:
+          path: gradle-home/caches/modules-2
+          key: ${{ steps.gradle-cache.outputs.key }}
 
       - name: Check for leftover com.termux paths
         run: |
