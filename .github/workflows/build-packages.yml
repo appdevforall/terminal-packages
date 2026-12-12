@@ -56,11 +56,22 @@ jobs:
       - name: Build the builder image from the pinned termux-packages
         run: docker build -t termux-package-builder:pinned termux-packages/scripts
 
+      # GNU and Savannah sources, kept by termuxrc.sh. The key never matches,
+      # so the newest saved set is restored through restore-keys.
+      - name: Restore GNU source cache
+        id: gnu-cache-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: gnu-sources
+          key: gnu-sources-${{ github.run_id }}
+          restore-keys: gnu-sources-
+
       - name: Build
         run: |
-          mkdir -p "output/$ARCH"
+          mkdir -p "output/$ARCH" gnu-sources
           docker run --rm \
             -e PACKAGES -e ARCH -e SKIP_DEPENDENCIES \
+            -e COTG_GNU_SOURCE_CACHE=/home/builder/terminal-packages/gnu-sources \
             -v "$PWD":/home/builder/terminal-packages \
             -v "$PWD/termuxrc.sh":/home/builder/.termuxrc:ro \
             -w /home/builder/terminal-packages \
@@ -76,6 +87,26 @@ jobs:
               time ./build-package.sh "${args[@]}" "${pkgs[@]}" 2>&1 | tee "/home/builder/terminal-packages/output/$ARCH/build.log"
             '
           ls -la "output/$ARCH"
+
+      # The key names the set of files, so an unchanged set is not saved again,
+      # and a failed or cancelled build still keeps what it downloaded.
+      # ponytail: files of old versions stay in the set; delete the gnu-sources-
+      # caches to start over if it grows.
+      - name: Name the GNU source cache
+        id: gnu-cache
+        if: always()
+        run: |
+          mkdir -p gnu-sources
+          echo "files=$(find gnu-sources -type f | wc -l)" >> "$GITHUB_OUTPUT"
+          echo "key=gnu-sources-$(find gnu-sources -type f -printf '%f\n' | LC_ALL=C sort | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          du -sh gnu-sources
+
+      - name: Save GNU source cache
+        if: always() && steps.gnu-cache.outputs.files != '0' && steps.gnu-cache.outputs.key != steps.gnu-cache-restore.outputs.cache-matched-key
+        uses: actions/cache/save@v6
+        with:
+          path: gnu-sources
+          key: ${{ steps.gnu-cache.outputs.key }}
 
       - name: Check for leftover com.termux paths
         run: |

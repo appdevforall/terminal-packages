@@ -4,6 +4,10 @@
 # It wraps termux_download so a source on a GNU or Savannah server that fails
 # to download is fetched from other mirrors of the same file. termux_download
 # still checks every file against the recipe's SHA-256.
+#
+# When COTG_GNU_SOURCE_CACHE names a directory, those GNU and Savannah files
+# are also kept there, and a kept file whose checksum matches is used without
+# downloading. The workflow saves that directory with actions/cache.
 
 if declare -F termux_download >/dev/null && ! declare -F cotg_upstream_termux_download >/dev/null; then
 	eval "$(declare -f termux_download | sed '1s/^termux_download /cotg_upstream_termux_download /')"
@@ -61,6 +65,14 @@ if declare -F termux_download >/dev/null && ! declare -F cotg_upstream_termux_do
 		done
 		ordered+=("${failed[@]}")
 
+		# termux_download keeps an existing destination whose checksum matches,
+		# and downloads over it otherwise. Only checksummed files are cached.
+		local cached=
+		if [[ -n "${COTG_GNU_SOURCE_CACHE-}" && -n "${3-}" && "${3-}" != "SKIP_CHECKSUM" ]]; then
+			cached="$COTG_GNU_SOURCE_CACHE/$(basename "$url")"
+			if [[ -f "$cached" ]]; then cp "$cached" "$2" || true; fi
+		fi
+
 		local round
 		for round in 1 2; do
 			if [[ $round -eq 2 ]]; then
@@ -68,7 +80,10 @@ if declare -F termux_download >/dev/null && ! declare -F cotg_upstream_termux_do
 				sleep 300
 			fi
 			for mirror in "${ordered[@]}"; do
-				cotg_upstream_termux_download "$mirror" "${@:2}" && return 0
+				if cotg_upstream_termux_download "$mirror" "${@:2}"; then
+					if [[ -n "$cached" ]]; then cp "$2" "$cached" || true; fi
+					return 0
+				fi
 				host=$(cotg_url_host "$mirror")
 				grep -qxF "$host" "$COTG_FAILED_HOSTS" 2>/dev/null || echo "$host" >>"$COTG_FAILED_HOSTS"
 				echo "Download from $host failed, trying the next mirror" >&2
