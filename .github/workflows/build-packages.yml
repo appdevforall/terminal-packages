@@ -62,6 +62,7 @@ jobs:
           docker run --rm \
             -e PACKAGES -e ARCH -e SKIP_DEPENDENCIES \
             -v "$PWD":/home/builder/terminal-packages \
+            -v "$PWD/termuxrc.sh":/home/builder/.termuxrc:ro \
             -w /home/builder/terminal-packages \
             termux-package-builder:pinned \
             bash -c '
