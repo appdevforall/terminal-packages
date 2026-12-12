@@ -1,0 +1,49 @@
+name: Promote codeonthego-main from stage to prod
+
+# Copies the apt repository under apt/codeonthego-main from the stage bucket
+# to the prod bucket, server side. The repository's files do not name the
+# bucket, so the signed index that was published to stage is valid in prod.
+# Only that prefix is touched, and nothing in prod is deleted.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-prod
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Copy apt/codeonthego-main from stage to prod
+        env:
+          STAGE: s3://stage-packages-appdevforall-org/apt/codeonthego-main
+          PROD: s3://packages-appdevforall-org/apt/codeonthego-main
+          R2_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ vars.CLOUDFLARE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          [[ -n "$R2_ACCOUNT_ID" ]] || { echo "::error::The CLOUDFLARE_ACCOUNT_ID variable is not set"; exit 1; }
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          s3() { aws s3 "$@" --endpoint-url "$endpoint" --no-progress; }
+          aws configure set default.s3.multipart_threshold 5GB
+
+          s3 cp "$STAGE/dists/stable/InRelease" "$RUNNER_TEMP/InRelease" >/dev/null ||
+            { echo "::error::No repository at $STAGE"; exit 1; }
+
+          # Packages first, then the index that lists them, as publish-apt-repo.sh does.
+          s3 sync "$STAGE/" "$PROD/" --exclude '*' --include '*.deb'
+          s3 sync "$STAGE/" "$PROD/" --exclude '*.deb'
+
+          s3 cp "$PROD/dists/stable/InRelease" - | cmp - "$RUNNER_TEMP/InRelease"
+          echo "Prod InRelease matches stage: $(grep -c '^ [0-9a-f]\{64\} ' "$RUNNER_TEMP/InRelease") index files listed"
+          for p in "$STAGE" "$PROD"; do
+            echo "$p: $(s3 ls "$p/" --recursive | grep -c '\.deb$') .deb files"
+          done

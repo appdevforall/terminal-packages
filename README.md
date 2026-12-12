@@ -116,6 +116,8 @@ Check `publish` to add the built packages to the apt repository on Cloudflare R2
 
 The **Copy prod packages to stage** workflow (`.github/workflows/copy-prod-to-stage.yml`) makes the stage bucket an exact copy of prod.
 
+The **Promote codeonthego-main from stage to prod** workflow (`.github/workflows/promote-stage-to-prod.yml`) copies `apt/codeonthego-main` from the stage bucket to prod, `.deb` files first and then the signed index. It deletes nothing in prod.
+
 Both need the repository variables `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_KEY_ID`, and the secrets `CLOUDFLARE_SECRET_ACCESS_KEY` (an R2 key that can read and write both buckets), `TERMUX_PACKAGE_PRIVATE_GPG_KEY` and, if the key has one, `TERMUX_PACKAGE_GPG_PASSPHRASE`.
 
 # License
