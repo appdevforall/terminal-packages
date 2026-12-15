@@ -96,6 +96,11 @@ COTG_PACKAGES+=(
     "cmake"
     "libllvm"
 
+    # Command-line tools users install with pkg. They were in apt/termux-main
+    # but missing from apt/codeonthego-main (ADFA-7635). jq also builds oniguruma.
+    "jq"
+    "ninja"
+
     # Brotli functions for the sqlite3 shell, used to maintain
     # documentation.db (ADFA-6635). Built from packages/sqlite-brotli.
     "sqlite-brotli"
