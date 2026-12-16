@@ -28,7 +28,8 @@ s3() {
 # against its index, then lists the packages in $listed. Stops the script if
 # any of that fails, so it never returns with a partial copy.
 r2_read_repo() {
-    local stored arch packages expected
+    local stored arch packages expected release_sha reasons dist="$current/dists/stable"
+    local -a torn=()
 
     rm -rf "$current"
     mkdir -p "$current/dists/stable"
@@ -48,28 +49,51 @@ r2_read_repo() {
     fi
 
     scribe_info "Reading the published repository from $remote"
-    s3 cp "$remote/dists/stable/Release" "$current/dists/stable/Release" >/dev/null ||
+    s3 cp "$remote/dists/stable/Release" "$dist/Release" >/dev/null ||
         scribe_error_exit "No repository at $remote"
+    release_sha=$(sha256sum < "$dist/Release" | cut -d' ' -f1)
+
+    # The index is uploaded in the order Packages, Release, Release.gpg,
+    # InRelease, so a run that stopped partway leaves files that disagree.
+    # apt reads InRelease first, so it must be signed by our key and hold
+    # exactly this Release.
+    if ! s3 cp "$remote/dists/stable/InRelease" "$dist/InRelease" >/dev/null; then
+        torn+=("InRelease is missing")
+    elif ! gpgv --keyring "$COTG_GPG_KEY" --output "$dist/InRelease.text" "$dist/InRelease" 2>/dev/null; then
+        torn+=("InRelease is not signed by the key in $(basename "$COTG_GPG_KEY")")
+    elif ! cmp -s "$dist/InRelease.text" "$dist/Release"; then
+        torn+=("InRelease does not hold the published Release")
+    fi
+    if ! s3 cp "$remote/dists/stable/Release.gpg" "$dist/Release.gpg" >/dev/null ||
+        ! gpgv --keyring "$COTG_GPG_KEY" "$dist/Release.gpg" "$dist/Release" 2>/dev/null; then
+        torn+=("Release.gpg is not a signature of Release by the key in $(basename "$COTG_GPG_KEY")")
+    fi
 
     for arch in aarch64 arm all; do
         packages="dists/stable/main/binary-$arch/Packages"
         # A repository first published for one architecture has no index for the others.
         grep -q " main/binary-$arch/Packages$" "$current/dists/stable/Release" || continue
         s3 cp "$remote/$packages" "$current/$packages" >/dev/null
-        # Packages is uploaded before Release, so a run that stopped between
-        # the two leaves an index that apt rejects.
         expected=$(awk -v p="main/binary-$arch/Packages" \
-            '/^[^ ]/{s = ($1 == "SHA256:")} s && $3 == p {print $1}' "$current/dists/stable/Release")
-        if [[ "$(sha256sum < "$current/$packages" | cut -d' ' -f1)" != "$expected" ]]; then
-            if [[ "${COTG_ACCEPT_TORN_INDEX:-}" == "true" ]]; then
-                echo "::warning::main/binary-$arch/Packages does not match Release at $remote; COTG_ACCEPT_TORN_INDEX is set, so it is read anyway and the new index replaces both"
-            else
-                scribe_error_exit "The index at $remote is torn: main/binary-$arch/Packages does not match Release. Nothing changed. Re-publish the index as README.md's \"Torn index\" section says."
-            fi
-        fi
+            '/^[^ ]/{s = ($1 == "SHA256:")} s && $3 == p {print $1}' "$dist/Release")
+        [[ "$(sha256sum < "$current/$packages" | cut -d' ' -f1)" == "$expected" ]] ||
+            torn+=("main/binary-$arch/Packages does not match Release")
         awk '/^Filename: /{f=$2} /^SHA256: /{s=$2} /^$/{if (f && s) print s "  " f; f = s = ""} END{if (f && s) print s "  " f}' \
             "$current/$packages" >> "$listed"
     done
+
+    if [[ ${#torn[@]} -gt 0 ]]; then
+        # Accepted only for this exact Release, so a value left set by mistake
+        # never accepts a later tear.
+        if [[ "${COTG_ACCEPT_TORN_INDEX:-}" == "$release_sha" ]]; then
+            reasons=$(printf '%s; ' "${torn[@]}")
+            echo "::warning::The index at $remote is torn (${reasons%; }), and COTG_ACCEPT_TORN_INDEX names this Release, so it is read anyway and the new index replaces it"
+        else
+            scribe_error "The index at $remote is torn. Nothing changed."
+            printf '  %s\n' "${torn[@]}"
+            scribe_error_exit "Recover as README.md's \"Torn index\" section says. The SHA256 of this Release is $release_sha"
+        fi
+    fi
 
     s3 sync "$remote/dists/stable/main/" "$current/dists/stable/main/" --exclude '*' --include '*.deb' --only-show-errors
     (cd "$current" && sha256sum --quiet -c "$listed")

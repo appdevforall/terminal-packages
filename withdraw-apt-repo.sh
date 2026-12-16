@@ -84,32 +84,60 @@ LC_ALL=C sort "$kept" | diff - "$COTG_OUTPUT_DIR/indexed.sha256" ||
     scribe_error_exit "The new index does not list exactly the packages that stay, nothing changed"
 
 # No package that stays may depend on one that goes, even as one of
-# alternatives: devices that install it would be left unable to.
+# alternatives, or on a name that only withdrawn packages provide: devices
+# that install it would be left unable to. Reads the published index, where
+# every entry not withdrawn is one that stays.
 dependents=$(awk -v gone=" ${!withdraw[*]} " '
-    function check(   field, n, i, m, j, items, alts, d) {
-        for (field in deps) {
-            n = split(deps[field], items, ",")
+    function strip(d) { sub(/\(.*/, "", d); sub(/:.*/, "", d); gsub(/[ \t]/, "", d); return d }
+    function value(   v) { v = $0; sub(/^[^:]*:[ \t]*/, "", v); return v }
+    function is_gone(d) { return index(gone, " " d " ") > 0 }
+    function has(store, a, d) { return ((a, d) in store) || (("all", d) in store) }
+    # Whether d can no longer be installed for architecture a.
+    function lost(a, d) {
+        if (is_gone(d)) return 1
+        if (a == "all") return lost("aarch64", d) || lost("arm", d)
+        return has(gone_provides, a, d) && !has(kept_provides, a, d) && !has(kept_names, a, d)
+    }
+    function flush(   a, f, n, i, items, d) {
+        if (name != "") {
+            a = arch
+            n = split(provides, items, ",")
             for (i = 1; i <= n; i++) {
-                m = split(items[i], alts, "|")
-                for (j = 1; j <= m; j++) {
-                    d = alts[j]
-                    sub(/\(.*/, "", d); sub(/:.*/, "", d); gsub(/[ \t]/, "", d)
-                    if (d != "" && index(gone, " " d " ")) {
-                        gsub(/^[ \t]+|[ \t]+$/, "", items[i])
-                        print "  " name " (" arch ") " field ": " items[i]
-                        break
-                    }
+                if ((d = strip(items[i])) == "") continue
+                if (is_gone(name)) gone_provides[a, d] = 1; else kept_provides[a, d] = 1
+            }
+            if (!is_gone(name)) {
+                kept_names[a, name] = 1
+                for (f in deps) { count++; who[count] = name " (" a ") " f; dep_arch[count] = a; dep[count] = deps[f] }
+            }
+        }
+        split("", deps); name = arch = provides = field = ""
+    }
+    /^[^ \t]/ {field = ""}
+    /^Package:/ {name = value()}
+    /^Architecture:/ {arch = value()}
+    /^Provides:/ {field = "Provides"; provides = value()}
+    /^(Pre-)?Depends:/ {field = $0; sub(/:.*/, "", field); deps[field] = value()}
+    /^[ \t]/ && field == "Provides" {provides = provides " " $0}
+    /^[ \t]/ && field ~ /Depends$/ {deps[field] = deps[field] " " $0}
+    /^$/ {flush()}
+    END {
+        flush()
+        for (i = 1; i <= count; i++) {
+            n = split(dep[i], items, ",")
+            for (j = 1; j <= n; j++) {
+                m = split(items[j], alts, "|")
+                for (k = 1; k <= m; k++) {
+                    d = strip(alts[k])
+                    if (d == "" || !lost(dep_arch[i], d)) continue
+                    item = items[j]; gsub(/[ \t]+/, " ", item); gsub(/^ | $/, "", item)
+                    print "  " who[i] ": " item (is_gone(d) ? "" : "  (" d " is provided only by withdrawn packages)")
+                    break
                 }
             }
         }
-        split("", deps); name = arch = ""
     }
-    /^Package: / {name = $2}
-    /^Architecture: / {arch = $2}
-    /^(Pre-)?Depends: / {field = $1; sub(/:$/, "", field); value = $0; sub(/^[^:]*:[ \t]*/, "", value); deps[field] = value}
-    /^$/ {check()}
-    END {check()}
-' "$dist"/main/binary-*/Packages)
+' "$current"/dists/stable/main/binary-*/Packages)
 if [[ -n "$dependents" ]]; then
     scribe_error "Packages that stay depend on ones being withdrawn, nothing changed:"
     printf '%s\n' "$dependents"
