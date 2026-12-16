@@ -28,8 +28,8 @@ s3() {
 # against its index, then lists the packages in $listed. Stops the script if
 # any of that fails, so it never returns with a partial copy.
 r2_read_repo() {
-    local stored arch packages expected release_sha reasons dist="$current/dists/stable"
-    local -a torn=()
+    local stored arch packages expected release_sha reasons log dist="$current/dists/stable"
+    local -a torn=() gpgv_logs=()
 
     rm -rf "$current"
     mkdir -p "$current/dists/stable"
@@ -59,14 +59,17 @@ r2_read_repo() {
     # exactly this Release.
     if ! s3 cp "$remote/dists/stable/InRelease" "$dist/InRelease" >/dev/null; then
         torn+=("InRelease is missing")
-    elif ! gpgv --keyring "$COTG_GPG_KEY" --output "$dist/InRelease.text" "$dist/InRelease" 2>/dev/null; then
+    elif ! gpgv --keyring "$COTG_GPG_KEY" --output "$dist/InRelease.text" "$dist/InRelease" 2>"$current/gpgv-InRelease.log"; then
         torn+=("InRelease is not signed by the key in $(basename "$COTG_GPG_KEY")")
+        gpgv_logs+=("$current/gpgv-InRelease.log")
     elif ! cmp -s "$dist/InRelease.text" "$dist/Release"; then
         torn+=("InRelease does not hold the published Release")
     fi
-    if ! s3 cp "$remote/dists/stable/Release.gpg" "$dist/Release.gpg" >/dev/null ||
-        ! gpgv --keyring "$COTG_GPG_KEY" "$dist/Release.gpg" "$dist/Release" 2>/dev/null; then
+    if ! s3 cp "$remote/dists/stable/Release.gpg" "$dist/Release.gpg" >/dev/null; then
+        torn+=("Release.gpg is missing")
+    elif ! gpgv --keyring "$COTG_GPG_KEY" "$dist/Release.gpg" "$dist/Release" 2>"$current/gpgv-Release.gpg.log"; then
         torn+=("Release.gpg is not a signature of Release by the key in $(basename "$COTG_GPG_KEY")")
+        gpgv_logs+=("$current/gpgv-Release.gpg.log")
     fi
 
     for arch in aarch64 arm all; do
@@ -91,6 +94,10 @@ r2_read_repo() {
         else
             scribe_error "The index at $remote is torn. Nothing changed."
             printf '  %s\n' "${torn[@]}"
+            for log in "${gpgv_logs[@]}"; do
+                echo "  gpgv said about $(basename "$log" .log | sed 's/^gpgv-//'):"
+                sed 's/^/    /' "$log"
+            done
             scribe_error_exit "Recover as README.md's \"Torn index\" section says. The SHA256 of this Release is $release_sha"
         fi
     fi
