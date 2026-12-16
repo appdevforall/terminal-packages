@@ -18,6 +18,10 @@ on:
         description: Build only the named packages, not their dependencies (build-package.sh -s)
         type: boolean
         default: false
+      install_deps:
+        description: Download dependencies that packages.appdevforall.org has at the recipe's version instead of building them (build-package.sh -i)
+        type: boolean
+        default: false
       publish:
         description: Publish the built packages to the apt repository on R2
         type: boolean
@@ -43,6 +47,7 @@ jobs:
       PACKAGES: ${{ inputs.packages }}
       ARCH: ${{ matrix.arch }}
       SKIP_DEPENDENCIES: ${{ inputs.skip_dependencies }}
+      INSTALL_DEPS: ${{ inputs.install_deps }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,6 +82,10 @@ jobs:
 
       - name: Build
         run: |
+          if [[ "$SKIP_DEPENDENCIES" == "true" && "$INSTALL_DEPS" == "true" ]]; then
+            echo "::error::skip_dependencies and install_deps can't both be on"
+            exit 1
+          fi
           mkdir -p "output/$ARCH" gnu-sources gradle-home
           # Gradle tries a dependency 3 times on a 429 or 5xx, waiting 1 and 2
           # seconds, then stops using the repository. These internal Gradle
@@ -87,7 +96,7 @@ jobs:
             systemProp.org.gradle.internal.repository.initial.backoff=5000 \
             > gradle-home/gradle.properties
           docker run --rm \
-            -e PACKAGES -e ARCH -e SKIP_DEPENDENCIES \
+            -e PACKAGES -e ARCH -e SKIP_DEPENDENCIES -e INSTALL_DEPS \
             -e COTG_GNU_SOURCE_CACHE=/home/builder/terminal-packages/gnu-sources \
             -e GRADLE_USER_HOME=/home/builder/terminal-packages/gradle-home \
             -v "$PWD":/home/builder/terminal-packages \
@@ -101,6 +110,8 @@ jobs:
               export TERMUX_SCRIPTDIR="$PWD" TERMUX_PKG_API_LEVEL=28
               args=(-a "$ARCH" -o "/home/builder/terminal-packages/output/$ARCH")
               if [[ "$SKIP_DEPENDENCIES" == "true" ]]; then args+=(-s); fi
+              # Dependencies come from the public prod repository; stage has no public URL.
+              if [[ "$INSTALL_DEPS" == "true" ]]; then args+=(-i); fi
               read -ra pkgs <<< "$PACKAGES"
               time ./build-package.sh "${args[@]}" "${pkgs[@]}" 2>&1 | tee "/home/builder/terminal-packages/output/$ARCH/build.log"
             '
