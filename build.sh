@@ -101,6 +101,13 @@ declare -a PATCHES=(
   # since we use a different signing key, we need to update the reference here
   "use-our-keys-to-install-deps.patch"
 
+  # With -i, build-package.sh reads the index of every repository in repo.json
+  # and fails on Termux's, which are signed with keys we no longer trust. It
+  # also stops after the "all" index when our repository has one, so it never
+  # finds a dependency built for the architecture. Read only our repository,
+  # and both of its indexes.
+  "install-deps-from-our-repo.patch"
+
   # Codeberg regenerated foot's 1.25.0 source archive, changing its SHA-256
   # (ncurses pulls foot's terminfo from it). Contents are identical to the
   # 1.25.0 git tag; only the archive packaging differs.

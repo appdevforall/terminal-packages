@@ -103,8 +103,9 @@ gh workflow run build-packages.yml -f packages="jq tree" -f arch=both
 - `packages` - space-separated names from `termux-packages/packages/` or our own `packages/`.
 - `arch` - `aarch64`, `arm`, or `both` (one job per architecture, in parallel).
 - `skip_dependencies` - build only the named packages (`build-package.sh -s`). Most packages need at least `libandroid-support`, so leave it off unless the package is known to build without its dependencies.
+- `install_deps` - download each dependency that `packages.appdevforall.org` has at the recipe's version instead of building it (`build-package.sh -i`), and build the rest. Dependencies always come from prod, even with `staging` on, because stage has no public URL: a dependency that is only on stage is built again, and publishing keeps the copy stage already has. Can't be combined with `skip_dependencies`.
 
-The builder image is built from the pinned submodule's `scripts/Dockerfile`, so its NDK and tools match our recipes. Dependencies are built from source on every run.
+The builder image is built from the pinned submodule's `scripts/Dockerfile`, so its NDK and tools match our recipes. Without `install_deps`, dependencies are built from source on every run.
 
 Each job uploads `packages-<arch>.tar` with the `.deb` files and `build.log`. A job fails if a built package still contains a `/data/data/com.termux/` path, unless the package is listed in `com-termux-path-exceptions.txt`.
 
