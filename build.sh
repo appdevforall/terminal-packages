@@ -104,8 +104,9 @@ declare -a PATCHES=(
   # With -i, build-package.sh reads the index of every repository in repo.json
   # and fails on Termux's, which are signed with keys we no longer trust. It
   # also stops after the "all" index when our repository has one, so it never
-  # finds a dependency built for the architecture. Read only our repository,
-  # and both of its indexes.
+  # finds a dependency built for the architecture, and it looks for an "all"
+  # dependency only in an architecture's index. Read only our repository, read
+  # both of its indexes, and add the "all" index to the architecture's.
   "install-deps-from-our-repo.patch"
 
   # Codeberg regenerated foot's 1.25.0 source archive, changing its SHA-256

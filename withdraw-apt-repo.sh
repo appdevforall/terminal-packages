@@ -83,16 +83,54 @@ awk '/^Filename: /{f=$2} /^SHA256: /{s=$2} /^$/{if (f && s) print s "  " f; f = 
 LC_ALL=C sort "$kept" | diff - "$COTG_OUTPUT_DIR/indexed.sha256" ||
     scribe_error_exit "The new index does not list exactly the packages that stay, nothing changed"
 
+# No package that stays may depend on one that goes, even as one of
+# alternatives: devices that install it would be left unable to.
+dependents=$(awk -v gone=" ${!withdraw[*]} " '
+    function check(   field, n, i, m, j, items, alts, d) {
+        for (field in deps) {
+            n = split(deps[field], items, ",")
+            for (i = 1; i <= n; i++) {
+                m = split(items[i], alts, "|")
+                for (j = 1; j <= m; j++) {
+                    d = alts[j]
+                    sub(/\(.*/, "", d); sub(/:.*/, "", d); gsub(/[ \t]/, "", d)
+                    if (d != "" && index(gone, " " d " ")) {
+                        gsub(/^[ \t]+|[ \t]+$/, "", items[i])
+                        print "  " name " (" arch ") " field ": " items[i]
+                        break
+                    }
+                }
+            }
+        }
+        split("", deps); name = arch = ""
+    }
+    /^Package: / {name = $2}
+    /^Architecture: / {arch = $2}
+    /^(Pre-)?Depends: / {field = $1; sub(/:$/, "", field); value = $0; sub(/^[^:]*:[ \t]*/, "", value); deps[field] = value}
+    /^$/ {check()}
+    END {check()}
+' "$dist"/main/binary-*/Packages)
+if [[ -n "$dependents" ]]; then
+    scribe_error "Packages that stay depend on ones being withdrawn, nothing changed:"
+    printf '%s\n' "$dependents"
+    exit 1
+fi
+
 r2_sign_index
 
 scribe_info "Uploading the index to $remote"
 r2_upload_index
 
-# Only now that no index lists them. A file that fails to delete is listed
-# nowhere, so it is harmless: delete it by hand.
+# Only now that no index lists them. Every delete is tried; a file that fails
+# to delete is listed nowhere, so it is harmless, but someone must delete it.
+not_deleted=()
+delete() {
+    aws --endpoint-url "$R2_ENDPOINT" s3 rm "$remote/$1" || not_deleted+=("$remote/$1")
+}
+
 scribe_info "Deleting the withdrawn files from $remote"
 for path in "${removed[@]}"; do
-    aws --endpoint-url "$R2_ENDPOINT" s3 rm "$remote/$path"
+    delete "$path"
 done
 
 # An architecture left with no packages, often "all", is no longer in Release.
@@ -102,8 +140,14 @@ for arch in aarch64 arm all; do
     grep -q " main/binary-$arch/Packages$" "$dist/Release" && continue
     scribe_info "No packages left for $arch, deleting its index"
     for path in "binary-$arch/Packages" "binary-$arch/Packages.xz" "Contents-$arch" "Contents-$arch.xz"; do
-        aws --endpoint-url "$R2_ENDPOINT" s3 rm "$remote/dists/stable/main/$path"
+        delete "dists/stable/main/$path"
     done
 done
+
+if [[ ${#not_deleted[@]} -gt 0 ]]; then
+    scribe_error "The new index is published, but ${#not_deleted[@]} files that no index lists failed to delete. Delete them by hand:"
+    printf '%s\n' "${not_deleted[@]}"
+    exit 1
+fi
 
 scribe_ok "Withdrew ${#removed[@]} files of ${#withdraw[@]} packages from $remote, $(wc -l < "$kept") packages remain"

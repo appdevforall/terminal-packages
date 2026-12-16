@@ -28,7 +28,7 @@ s3() {
 # against its index, then lists the packages in $listed. Stops the script if
 # any of that fails, so it never returns with a partial copy.
 r2_read_repo() {
-    local stored arch packages
+    local stored arch packages expected
 
     rm -rf "$current"
     mkdir -p "$current/dists/stable"
@@ -56,6 +56,17 @@ r2_read_repo() {
         # A repository first published for one architecture has no index for the others.
         grep -q " main/binary-$arch/Packages$" "$current/dists/stable/Release" || continue
         s3 cp "$remote/$packages" "$current/$packages" >/dev/null
+        # Packages is uploaded before Release, so a run that stopped between
+        # the two leaves an index that apt rejects.
+        expected=$(awk -v p="main/binary-$arch/Packages" \
+            '/^[^ ]/{s = ($1 == "SHA256:")} s && $3 == p {print $1}' "$current/dists/stable/Release")
+        if [[ "$(sha256sum < "$current/$packages" | cut -d' ' -f1)" != "$expected" ]]; then
+            if [[ "${COTG_ACCEPT_TORN_INDEX:-}" == "true" ]]; then
+                echo "::warning::main/binary-$arch/Packages does not match Release at $remote; COTG_ACCEPT_TORN_INDEX is set, so it is read anyway and the new index replaces both"
+            else
+                scribe_error_exit "The index at $remote is torn: main/binary-$arch/Packages does not match Release. Nothing changed. Re-publish the index as README.md's \"Torn index\" section says."
+            fi
+        fi
         awk '/^Filename: /{f=$2} /^SHA256: /{s=$2} /^$/{if (f && s) print s "  " f; f = s = ""} END{if (f && s) print s "  " f}' \
             "$current/$packages" >> "$listed"
     done
