@@ -144,6 +144,26 @@ if [[ -n "$dependents" ]]; then
     exit 1
 fi
 
+# The files to delete once the new index is up: the withdrawn .deb files, and
+# the index of an architecture left with no packages, often "all". That
+# architecture is no longer in Release, but its old index would still list the
+# withdrawn packages.
+to_delete=("${removed[@]}")
+for arch in aarch64 arm all; do
+    grep -q " main/binary-$arch/Packages$" "$current/dists/stable/Release" || continue
+    grep -q " main/binary-$arch/Packages$" "$dist/Release" && continue
+    scribe_info "No packages left for $arch, so its index will be deleted too"
+    for path in "binary-$arch/Packages" "binary-$arch/Packages.xz" "Contents-$arch" "Contents-$arch.xz"; do
+        to_delete+=("dists/stable/main/$path")
+    done
+done
+
+# Listed before the upload: if the run stops between the upload and the
+# deletes, these files stay in the bucket, and running Withdraw again can't
+# find them in the new index. They must then be deleted by hand.
+scribe_info "After uploading the index, these files will be deleted from $remote:"
+printf '  %s\n' "${to_delete[@]}"
+
 r2_sign_index
 
 scribe_info "Uploading the index to $remote"
@@ -157,19 +177,8 @@ delete() {
 }
 
 scribe_info "Deleting the withdrawn files from $remote"
-for path in "${removed[@]}"; do
+for path in "${to_delete[@]}"; do
     delete "$path"
-done
-
-# An architecture left with no packages, often "all", is no longer in Release.
-# Its old index would still list the withdrawn packages, so delete it too.
-for arch in aarch64 arm all; do
-    grep -q " main/binary-$arch/Packages$" "$current/dists/stable/Release" || continue
-    grep -q " main/binary-$arch/Packages$" "$dist/Release" && continue
-    scribe_info "No packages left for $arch, deleting its index"
-    for path in "binary-$arch/Packages" "binary-$arch/Packages.xz" "Contents-$arch" "Contents-$arch.xz"; do
-        delete "dists/stable/main/$path"
-    done
 done
 
 if [[ ${#not_deleted[@]} -gt 0 ]]; then
