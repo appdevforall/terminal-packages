@@ -1,0 +1,67 @@
+name: Withdraw packages
+
+# Drops packages from the apt repository on R2 with withdraw-apt-repo.sh:
+# their index entries first, then their .deb files. Withdraw from stage, test,
+# then run "Promote codeonthego-main from stage to prod".
+
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Names of the packages to withdraw, separated by spaces or commas. Every architecture of each is withdrawn.
+        required: true
+      staging:
+        description: Withdraw from the stage bucket instead of prod
+        type: boolean
+        default: true
+      confirm_prod:
+        description: With staging off, type "withdraw from prod" to change prod directly
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  withdraw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # The same group as a publish to that bucket, so the two never interleave.
+    concurrency:
+      group: publish-${{ inputs.staging && 'stage' || 'prod' }}
+    steps:
+      - name: Check the inputs
+        env:
+          STAGING: ${{ inputs.staging }}
+          CONFIRM_PROD: ${{ inputs.confirm_prod }}
+        run: |
+          if [[ "$STAGING" != "true" && "$CONFIRM_PROD" != "withdraw from prod" ]]; then
+            echo "::error::To withdraw from prod directly, set confirm_prod to \"withdraw from prod\". Usually withdraw from stage and promote instead."
+            exit 1
+          fi
+          if [[ "$STAGING" != "true" ]]; then
+            echo "::warning::Withdrawing from prod directly. Withdraw from stage too, or the next promote publishes these packages again."
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Withdraw
+        env:
+          PACKAGES: ${{ inputs.packages }}
+          R2_BUCKET: ${{ inputs.staging && 'stage-packages-appdevforall-org' || 'packages-appdevforall-org' }}
+          R2_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ vars.CLOUDFLARE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          TERMUX_PACKAGE_PRIVATE_GPG_KEY: ${{ secrets.TERMUX_PACKAGE_PRIVATE_GPG_KEY }}
+          TERMUX_PACKAGE_GPG_PASSPHRASE: ${{ secrets.TERMUX_PACKAGE_GPG_PASSPHRASE }}
+        run: |
+          [[ -n "$R2_ACCOUNT_ID" ]] || { echo "::error::The CLOUDFLARE_ACCOUNT_ID variable is not set"; exit 1; }
+          export R2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          read -ra names <<< "${PACKAGES//,/ }"
+          [[ ${#names[@]} -gt 0 ]] || { echo "::error::No package named"; exit 1; }
+          ./withdraw-apt-repo.sh "${names[@]}"
