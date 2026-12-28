@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Copy the prod bucket into the stage bucket
+        # "bash" runs with pipefail; the default shell does not.
+        shell: bash
         env:
           PROD_BUCKET: packages-appdevforall-org
           STAGE_BUCKET: stage-packages-appdevforall-org
@@ -27,18 +29,52 @@ jobs:
         run: |
           [[ -n "$R2_ACCOUNT_ID" ]] || { echo "::error::The CLOUDFLARE_ACCOUNT_ID variable is not set"; exit 1; }
           endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          s3() { aws s3 "$@" --endpoint-url "$endpoint"; }
           aws configure set default.s3.multipart_threshold 5GB
-          aws s3 sync "s3://$PROD_BUCKET/" "s3://$STAGE_BUCKET/" --endpoint-url "$endpoint" --no-progress
-
+          # Writes "key<TAB>size" for each object in a bucket to a file, sorted. Call it
+          # as a command, not in a pipe, $(...) or <(...), so that a failed listing
+          # stops the step instead of looking like an empty bucket.
           objects() {
-            aws s3api list-objects-v2 --bucket "$1" --endpoint-url "$endpoint" --output json |
-              jq -r '.Contents[]? | "\(.Key)\t\(.Size)"' | LC_ALL=C sort
+            aws s3api list-objects-v2 --bucket "$1" --endpoint-url "$endpoint" --output json > "$2.json"
+            jq -r '.Contents[]? | "\(.Key)\t\(.Size)"' "$2.json" | LC_ALL=C sort > "$2"
           }
-          objects "$PROD_BUCKET" > "$RUNNER_TEMP/prod"
-          LC_ALL=C comm -13 <(cut -f1 "$RUNNER_TEMP/prod") <(objects "$STAGE_BUCKET" | cut -f1) | while IFS= read -r key; do
-            aws s3 rm "s3://$STAGE_BUCKET/$key" --endpoint-url "$endpoint"
-          done
 
-          objects "$STAGE_BUCKET" | diff "$RUNNER_TEMP/prod" - > "$RUNNER_TEMP/diff" ||
+          # Everything but the index. sync skips a file of the same size when stage's
+          # copy is newer, which after a stage publish is true of Release, Release.gpg
+          # and InRelease, so the index is copied separately below.
+          s3 sync "s3://$PROD_BUCKET/" "s3://$STAGE_BUCKET/" --exclude 'dists/*' --exclude '*/dists/*' --include '*.deb' --no-progress
+
+          objects "$PROD_BUCKET" "$RUNNER_TEMP/prod"
+          [[ -s "$RUNNER_TEMP/prod" ]] || { echo "::error::Prod's listing is empty, so nothing was deleted from stage"; exit 1; }
+
+          # The index: every file under dists/ except the .deb files, copied whatever its
+          # size or date. Packages files first, then Release, Release.gpg and InRelease,
+          # the order publish-apt-repo.sh uploads them in.
+          awk -F'\t' '$1 ~ /(^|\/)dists\// && $1 !~ /\.deb$/ {
+            n = split($1, part, "/")
+            print (part[n] == "Release" ? 1 : part[n] == "Release.gpg" ? 2 : part[n] == "InRelease" ? 3 : 0) "\t" $1
+          }' "$RUNNER_TEMP/prod" | LC_ALL=C sort -s -k1,1n | cut -f2 > "$RUNNER_TEMP/index"
+          while IFS= read -r key; do
+            s3 cp "s3://$PROD_BUCKET/$key" "s3://$STAGE_BUCKET/$key" --no-progress
+          done < "$RUNNER_TEMP/index"
+
+          # Delete what stage has and prod doesn't, now that stage's index no longer lists it.
+          objects "$STAGE_BUCKET" "$RUNNER_TEMP/stage"
+          cut -f1 "$RUNNER_TEMP/prod" > "$RUNNER_TEMP/prod-keys"
+          cut -f1 "$RUNNER_TEMP/stage" > "$RUNNER_TEMP/stage-keys"
+          LC_ALL=C comm -13 "$RUNNER_TEMP/prod-keys" "$RUNNER_TEMP/stage-keys" > "$RUNNER_TEMP/delete"
+          echo "Deleting $(wc -l < "$RUNNER_TEMP/delete") objects that prod doesn't have"
+          while IFS= read -r key; do
+            s3 rm "s3://$STAGE_BUCKET/$key"
+          done < "$RUNNER_TEMP/delete"
+
+          # Check that stage has the same keys and sizes as prod, and the same index content.
+          objects "$STAGE_BUCKET" "$RUNNER_TEMP/stage-after"
+          diff "$RUNNER_TEMP/prod" "$RUNNER_TEMP/stage-after" > "$RUNNER_TEMP/diff" ||
             { echo "::error::Stage does not match prod"; cat "$RUNNER_TEMP/diff"; exit 1; }
-          echo "Stage matches prod: $(wc -l < "$RUNNER_TEMP/prod") objects"
+          while IFS= read -r key; do
+            s3 cp "s3://$PROD_BUCKET/$key" "$RUNNER_TEMP/from-prod" --no-progress >/dev/null
+            s3 cp "s3://$STAGE_BUCKET/$key" "$RUNNER_TEMP/from-stage" --no-progress >/dev/null
+            cmp -s "$RUNNER_TEMP/from-prod" "$RUNNER_TEMP/from-stage" || { echo "::error::Stage's $key differs from prod's"; exit 1; }
+          done < "$RUNNER_TEMP/index"
+          echo "Stage matches prod: $(wc -l < "$RUNNER_TEMP/prod") objects, and its $(wc -l < "$RUNNER_TEMP/index") index files have the same content"
