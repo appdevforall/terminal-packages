@@ -110,15 +110,21 @@ Each job uploads `packages-<arch>.tar` with the `.deb` files and `build.log`. A 
 
 ### Publish to R2
 
-Check `publish` to add the built packages to the apt repository on Cloudflare R2. `staging`, on by default, publishes to the `stage-packages-appdevforall-org` bucket; uncheck it to publish to `packages-appdevforall-org`, which serves `packages.appdevforall.org`.
+Check `publish` to add the built packages to the apt repository on Cloudflare R2. The run then does this:
 
-`publish-apt-repo.sh` reads the bucket's current repository and verifies every package against its index. If nothing is stored under the repository's path yet, it starts a new repository instead, and it skips the index of an architecture that the published `Release` does not list yet. It adds packages that are new or have a higher version, and keeps the published file when the built version is the same or lower. It then regenerates the index with `generate-apt-repo.sh` and signs `InRelease` and `Release.gpg` with the key that matches `adfa-dev-team.gpg`. It uploads the `.deb` files before the index and never deletes a file.
+1. **Rehearse on stage.** It rebuilds the repository in `stage-packages-appdevforall-org` as prod's current packages plus the ones from this run.
+2. **Wait for approval.** A reviewer of the `publish` environment approves or rejects the run in GitHub. Test the packages before approving. The run's `packages-<arch>` artifacts are the same files.
+3. **Publish to prod.** It publishes the same files, without a rebuild, to `packages-appdevforall-org`, which serves `packages.appdevforall.org`.
+
+**Stage is for rehearsal only.** Nothing is ever copied from stage to prod, and each rehearsal replaces the last one. To rehearse without publishing, reject the run. Approve within 7 days, when GitHub deletes the artifacts.
+
+**Prod gets exactly what was rehearsed.** Before it uploads anything to prod, the run compares the SHA-256 of every package that prod would list with what stage lists. If one differs, is missing or is extra, it stops and prod stays as it was. This also happens if another run published or rehearsed in between: start a new run. After each upload, to stage and to prod, it downloads every package again and checks its SHA-256. The signed index files can differ between stage and prod, because they contain the time they were made.
+
+`publish-apt-repo.sh` reads prod's current repository and verifies every package against its index. If nothing is stored under the repository's path yet, it starts a new repository instead, and it skips the index of an architecture that the published `Release` does not list yet. It adds packages that are new or have a higher version, and keeps the published file when the built version is the same or lower. It then regenerates the index with `generate-apt-repo.sh` and signs `InRelease` and `Release.gpg` with the key that matches `adfa-dev-team.gpg`. It uploads the `.deb` files before the index and never deletes a file.
 
 The **Copy prod packages to stage** workflow (`.github/workflows/copy-prod-to-stage.yml`) makes the stage bucket an exact copy of prod.
 
-The **Promote codeonthego-main from stage to prod** workflow (`.github/workflows/promote-stage-to-prod.yml`) copies `apt/codeonthego-main` from the stage bucket to prod, `.deb` files first and then the signed index. It deletes nothing in prod.
-
-Both need the repository variables `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_KEY_ID`, and the secrets `CLOUDFLARE_SECRET_ACCESS_KEY` (an R2 key that can read and write both buckets), `TERMUX_PACKAGE_PRIVATE_GPG_KEY` and, if the key has one, `TERMUX_PACKAGE_GPG_PASSPHRASE`.
+Both workflows need the repository variables `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_KEY_ID`, and the secrets `CLOUDFLARE_SECRET_ACCESS_KEY` (an R2 key that can read and write both buckets), `TERMUX_PACKAGE_PRIVATE_GPG_KEY` and, if the key has one, `TERMUX_PACKAGE_GPG_PASSPHRASE`.
 
 # License
 
