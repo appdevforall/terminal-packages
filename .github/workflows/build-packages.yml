@@ -19,13 +19,9 @@ on:
         type: boolean
         default: false
       publish:
-        description: Publish the built packages to the apt repository on R2
+        description: Rehearse on stage, wait for approval, then publish the same files to prod
         type: boolean
         default: false
-      staging:
-        description: Publish to the stage bucket instead of prod
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -178,14 +174,19 @@ jobs:
           path: packages-${{ matrix.arch }}.tar
           if-no-files-found: warn
 
-  publish:
+  # Stage becomes prod's current repository plus the packages from this run.
+  rehearse:
+    name: rehearse on stage
     if: inputs.publish
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 60
     concurrency:
-      group: publish-${{ inputs.staging && 'stage' || 'prod' }}
-    steps:
+      group: publish-stage
+    env:
+      R2_BUCKET: stage-packages-appdevforall-org
+      R2_BASE_BUCKET: packages-appdevforall-org
+    steps: &publish-steps
       - uses: actions/checkout@v4
 
       - uses: actions/download-artifact@v4
@@ -202,7 +203,6 @@ jobs:
 
       - name: Publish
         env:
-          R2_BUCKET: ${{ inputs.staging && 'stage-packages-appdevforall-org' || 'packages-appdevforall-org' }}
           R2_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           AWS_ACCESS_KEY_ID: ${{ vars.CLOUDFLARE_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
@@ -215,3 +215,25 @@ jobs:
           [[ -n "$R2_ACCOUNT_ID" ]] || { echo "::error::The CLOUDFLARE_ACCOUNT_ID variable is not set"; exit 1; }
           export R2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
           ./publish-apt-repo.sh
+
+  # The required reviewers are set on the "publish" environment. This is its own
+  # job so that a run waiting for approval does not block other publishes.
+  approve:
+    needs: rehearse
+    runs-on: ubuntu-latest
+    environment: publish
+    steps:
+      - run: echo "Approved"
+
+  # publish-apt-repo.sh stops here if prod would differ from the rehearsal.
+  publish:
+    name: publish to prod
+    needs: approve
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: publish-prod
+    env:
+      R2_BUCKET: packages-appdevforall-org
+      R2_REHEARSAL_BUCKET: stage-packages-appdevforall-org
+    steps: *publish-steps
